@@ -150,7 +150,7 @@ genMETfilter2 = cms.EDFilter("CandViewCountFilter",
         )
 
 ## Choose to enable or disable the MET and jet gen-level filters
-ProductionFilterSequence = cms.Sequence(generator)
+ProductionFilterSequence = cms.Sequence(generator*tmpGenParticles)
 #ProductionFilterSequence = cms.Sequence(generator*tmpGenParticles *
 #        tmpGenParticlesForJetsNoNu * tmpAk4GenJetsNoNu * genHTFilter *
 #        tmpGenMetTrue * genMETfilter1 * genMETfilter2)

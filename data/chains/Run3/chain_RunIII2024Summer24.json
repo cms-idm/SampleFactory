@@ -1,0 +1,91 @@
+{
+  "STEPS": [
+    "RunIII2024Summer24GENSIM",
+    "RunIII2024Summer24DIGIPremix",
+    "RunIII2024Summer24RECO",
+    "RunIII2024Summer24MiniAODv6"
+  ],
+  "KEEPS": [
+    "RunIII2024Summer24MiniAODv6"
+  ],
+  "WORKFLOWS": {
+    "RunIII2024Summer24GENSIM": {
+      "SCRAM_ARCH": "el8_amd64_gcc12",
+      "CMSSW_VERSION": "CMSSW_14_0_21_patch4",
+      "OPTIONS": {
+        "eventcontent": "RAWSIM,LHE",
+        "datatier": "GEN-SIM,LHE",
+        "conditions": "140X_mcRun3_2024_realistic_v26",
+        "beamspot": "DBrealistic",
+        "step": "LHE,GEN,SIM",
+        "geometry": "DB:Extended",
+        "era": "Run3_2024",
+        "mc": null
+      },
+      "CUSTOMIZES": {
+        "files": [],
+        "pre-cmsRun": [],
+        "post-cmsRun": []
+      }
+    },
+    "RunIII2024Summer24DIGIPremix": {
+      "SCRAM_ARCH": "el8_amd64_gcc12",
+      "CMSSW_VERSION": "CMSSW_14_0_22",
+      "OPTIONS": {
+        "eventcontent": "PREMIXRAW",
+        "datatier": "GEN-SIM-RAW",
+        "conditions": "140X_mcRun3_2024_realistic_v26",
+        "step": "DIGI,DATAMIX,L1,DIGI2RAW,HLT:2024v14",
+        "procModifiers": "premix_stage2",
+        "geometry": "DB:Extended",
+        "datamix": "PreMix",
+        "era": "Run3_2024",
+        "pileup_input": "dbs:/Neutrino_E-10_gun/RunIIISummer24PrePremix-Premixlib2024_140X_mcRun3_2024_realistic_v26-v1/PREMIX",
+        "mc": null
+      },
+      "CUSTOMIZES": {
+        "files": [],
+        "pre-cmsRun": [],
+        "post-cmsRun": []
+      }
+    },
+    "RunIII2024Summer24RECO": {
+      "SCRAM_ARCH": "el8_amd64_gcc12",
+      "CMSSW_VERSION": "CMSSW_14_0_22",
+      "OPTIONS": {
+        "eventcontent": "AODSIM",
+        "datatier": "AODSIM",
+        "conditions": "140X_mcRun3_2024_realistic_v26",
+        "step": "RAW2DIGI,L1Reco,RECO,RECOSIM",
+        "geometry": "DB:Extended",
+        "era": "Run3_2024",
+        "customise_commands": "'process.AODSIMoutput.outputCommands.extend([\"keep recoTrackExtras_displacedTracks_*_*\", \"keep TrackingRecHitsOwned_displacedTracks_*_*\"])'",
+        "mc": null
+      },
+      "CUSTOMIZES": {
+        "files": [],
+        "pre-cmsRun": [],
+        "post-cmsRun": []
+      }
+    },
+    "RunIII2024Summer24MiniAODv6": {
+      "SCRAM_ARCH": "el8_amd64_gcc12",
+      "CMSSW_VERSION": "CMSSW_15_0_17",
+      "OPTIONS": {
+        "eventcontent": "MINIAODSIM",
+        "datatier": "MINIAODSIM",
+        "conditions": "150X_mcRun3_2024_realistic_v4",
+        "step": "PAT",
+        "geometry": "DB:Extended",
+        "era": "Run3_2024",
+        "customise_commands": "'process.MINIAODSIMoutput.outputCommands.extend([\"keep recoMuons_displacedMuons_*_*\",\"keep recoMuons_muons_*_*\",\"keep recoTracks_standAloneMuons_*_*\",\"keep recoTrackExtras_standAloneMuons_*_*\",\"keep recoTracks_displacedStandAloneMuons_*_*\",\"keep recoTrackExtras_displacedStandAloneMuons_*_*\",\"keep recoTracks_displacedGlobalMuons_*_*\",\"keep recoTrackExtras_displacedGlobalMuons_*_*\",\"keep recoTracks_displacedTracks_*_*\",\"keep recoTrackExtras_displacedTracks_*_*\",\"keep recoTracks_globalMuons_*_*\",\"keep recoTrackExtras_globalMuons_*_*\",\"keep recoMuonTimeExtraedmValueMap_displacedMuons_*_*\"]); process.patUnfilteredDisplacedMuons = process.patDisplacedMuons.clone(muonSource=cms.InputTag(\"displacedMuons\"), sourceMuonTimeExtra=cms.InputTag(\"displacedMuons\", \"combined\"), computeSoftMuonMVA=True); process.patTask.add(process.patUnfilteredDisplacedMuons); process.MINIAODSIMoutput.outputCommands.append(\"keep *_patUnfilteredDisplacedMuons_*_*\")'",
+        "mc": null
+      },
+      "CUSTOMIZES": {
+        "files": [],
+        "pre-cmsRun": [],
+        "post-cmsRun": []
+      }
+    }
+  }
+}
