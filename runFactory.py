@@ -20,7 +20,8 @@ class SubmitFactory:
 
         # This sets the factory path to the directory where runFactory.py is located
         self.FACTORY = os.path.dirname(os.path.abspath(__file__))
-        self.MY_NAME = "alabdelh"
+        # configs/user_<name>.json; set SAMPLEFACTORY_USER if <name> is not your login
+        self.MY_NAME = os.environ.get("SAMPLEFACTORY_USER", os.environ.get("USER"))
 
         self.BASE_OS = []
 
@@ -54,6 +55,8 @@ class SubmitFactory:
             return "2016"
         elif "22" in name and "EE" in name:
             return "2022EE"
+        elif "2024" in name:
+            return "2024"
 
     def __parse_mass(self):
         m = re.search(r"Mchi-[^_]+_dMchi-[^_]+", self.GRIDPACK)
@@ -114,6 +117,7 @@ class SubmitFactory:
         workflows = chain_json["WORKFLOWS"]
         keeps = chain_json["KEEPS"]
         self.keeps = keeps
+        self.workflows = workflows
         self.files = chain_json.get("FILES",[])
 
         user_json = self.__read_JSON(f"configs/user_{self.MY_NAME}.json")
@@ -231,6 +235,11 @@ class SubmitFactory:
                     cmsdriver_writes.append(f"{wf}")
                     cmsdriver_writes.append(f"-n -1")
                     cmsdriver_writes.append(f"--filein file:{previous_wf}.root")
+                    if self.ARGS["nthreads"]:
+                        cmsdriver_writes.append(f"--nThreads " + self.ARGS["nthreads"])
+                    if "pileup_input" in OPTIONS:
+                        assert "customise_commands" not in OPTIONS, "pileup step already has customise_commands"
+                        cmsdriver_writes.append('--customise_commands "from IOMC.RandomEngine.RandomServiceHelper import RandomNumberServiceHelper; randSvc = RandomNumberServiceHelper(process.RandomNumberGeneratorService); randSvc.populate()"')
                 cmsdriver_writes.append(f"--fileout file:{wf}.root")
                 cmsdriver_writes.append(f"--python_filename {wf}.py")
                 cmsdriver_writes.append(f"--no_exec")
@@ -263,18 +272,18 @@ class SubmitFactory:
                     cmsdriver_cmd += f" {cmsdriver_write}"
 
                 run_writes.append(cmsdriver_cmd)
-                run_writes.append(f"time cmsRun {wf}.py")
+                run_writes.append(f"time cmsRun {wf}.py; RC=$?")
                 if "pileup_input" in OPTIONS.keys():
                     run_writes.append(f"for ATTEMPT in {{1..10}}; do")
-                    run_writes.append(f"    if [ -f \"{wf}.root\" ]; then")
+                    run_writes.append(f"    if [ $RC -eq 0 ] && [ -f \"{wf}.root\" ]; then")
                     run_writes.append(f"        if ! edmFileUtil -f \"{wf}.root\" &>/dev/null; then")
                     run_writes.append(f"            echo SAMPLEFACTORY::{wf}.root is corrupted")
                     run_writes.append(f"        else")
-                    run_writes.append(f"            NEVENTS=$(edmFileUtil -f \"{wf}.root\" | grep -oP '\\(\\d+ runs, \\d+ lumis, \\K\\d+(?= events)')")
-                    run_writes.append(f"            if [[ -z \"$NEVENTS\" ]]; then")
+                    run_writes.append(f"            NEV_FILE=$(edmFileUtil -f \"{wf}.root\" | grep -oP '\\(\\d+ runs, \\d+ lumis, \\K\\d+(?= events)')")
+                    run_writes.append(f"            if [[ -z \"$NEV_FILE\" ]]; then")
                     run_writes.append(f"                echo SAMPLEFACTORY::Could not parse number of events in {wf}.root")
-                    run_writes.append(f"            elif (( NEVENTS == 0 )); then")
-                    run_writes.append(f"                echo SAMPLEFACTORY::{wf}.root has 0 events, likely corrupted")
+                    run_writes.append(f"            elif (( NEV_FILE == 0 )) || (( NEV_FILE != NEV_PREV )); then")
+                    run_writes.append(f"                echo SAMPLEFACTORY::{wf}.root has $NEV_FILE events, expected $NEV_PREV")
                     run_writes.append(f"            else")
                     run_writes.append(f"                echo SAMPLEFACTORY::Finished processing {wf}.root with trials $ATTEMPT")
                     run_writes.append(f"                break")
@@ -282,7 +291,7 @@ class SubmitFactory:
                     run_writes.append(f"        fi")
                     run_writes.append(f"    fi")
                     run_writes.append(f"    echo SAMPLEFACTORY::Could not find valid {wf}.root, resubmitting with trials $ATTEMPT")
-                    run_writes.append(f"    time cmsRun {wf}.py")
+                    run_writes.append(f"    rm -f {wf}.root; time cmsRun {wf}.py; RC=$?")
                     run_writes.append(f"done")
 
             run_writes.extend(CUSTOMIZES.get("post-cmsRun", [])) 
@@ -291,6 +300,7 @@ class SubmitFactory:
             if not CUSTOMIZES.get("keep", True) and (wf_idx+1) != len(workflows):
                 run_writes.append(f"rm -rf {CMSSW_VERSION}")
 
+            run_writes.append(f'\nif [ $RC -ne 0 ]; then\n    echo "Error: step {wf} exited with code $RC."\n    exit 1\nfi')
             #Check if output file exists
             run_writes.append(
                 (
@@ -305,12 +315,13 @@ class SubmitFactory:
             run_writes.append(
                 (
                 f'ENTRIES=$(root -l -b -q -e \'TFile* f = TFile::Open("{wf}.root"); TTree* t = (TTree*)f->Get("Events"); if(t) printf(\"%lld\", t->GetEntries()); f->Close();\' | tail -n 1)\n'
-                 'if [[ ! "$ENTRIES" =~ ^[0-9]+$ ]] || [ "$ENTRIES" -eq 0 ]; then\n'
+                 'if [[ ! "$ENTRIES" =~ ^[0-9]+$ ]] || [ "$ENTRIES" -eq 0 ] || { [ -n "$NEV_PREV" ] && [ "$ENTRIES" -ne "$NEV_PREV" ]; }; then\n'
                 f'    echo "Error: {wf}.root is an invalid or empty ROOT file (Entries: $ENTRIES)."\n'
                  '    exit 1\n'
                  'fi\n'
                 )
             )   
+            run_writes.append("NEV_PREV=$ENTRIES")
             run_writes.append(f"####################################\n")
 
         run_writes.append(f"####################################")
@@ -481,6 +492,8 @@ class SubmitFactory:
 
             #crab_submit
             os.system(f"cp {self.FACTORY}/data/crab/crab_submit.sh {self.SUBMITDIR}/")
+            submit_wf = self.workflows[self.keeps[-1]]
+            os.system(f"sed -i 's|@@SCRAM_ARCH@@|{submit_wf['SCRAM_ARCH']}|g; s|@@CMSSW_VERSION@@|{submit_wf['CMSSW_VERSION']}|g' {self.SUBMITDIR}/crab_submit.sh")
             if self.ARGS["test"]:
                 Logger.INFO(f"Testing the submission script in {self.SUBMITDIR} (dryrun)")
                 os.system(f"sed -i 's|crab submit -c crab.py|crab submit -c crab.py --dryrun|g' {self.SUBMITDIR}/crab_submit.sh")
@@ -495,7 +508,8 @@ class SubmitFactory:
             print(f"OUTDIR     : {outdir}")
             print("=============================================\n")
 
-            input("Press Enter to submit!")
+            if not self.ARGS["skip_confirm"]:
+                input("Press Enter to submit!")
 
             print("\n------------------- SUBMIT SETTINGS -------------------\n")
             os.system(f"cat {self.SUBMITDIR}/crab.py")

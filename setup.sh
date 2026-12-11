@@ -11,8 +11,9 @@ echo "--- SampleFactory is at $FACTORY"
 sleep 2
 echo ""
 
-if [ ! -e "$FACTORY/configs/user_alabdelh.json" ]; then
-    echo "--- configs/user_${USER}.json is not found!"
+SAMPLEFACTORY_USER=${SAMPLEFACTORY_USER:-$USER}
+if [ ! -e "$FACTORY/configs/user_${SAMPLEFACTORY_USER}.json" ]; then
+    echo "--- configs/user_${SAMPLEFACTORY_USER}.json is not found (set SAMPLEFACTORY_USER if the name is not your login)!"
     echo "--- Go back to the README instructions"
     sleep 3
     return 0
