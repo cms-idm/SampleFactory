@@ -161,6 +161,21 @@ Instead of querying the MinBias library for every single job separately (this is
 ./getPileup.py -c data/chains/chain_Run3Summer22wmLHEGS-Run3Summer22NanoAODv12.json
 ```
 
+### iDM Run 3 pileup lists
+
+`runFactory.py` stops with an error if `data/pileups/<chain name>.txt` is missing (unless `--das_premix` is given).
+The 2022EE list is in the repository. The 2024 list (`chain_RunIII2024Summer24.txt`) is not; it was made from the
+premix files on FNAL disk (all 499,432 files were there on 2026-12-10), keeping a random 10,000:
+
+```
+D=/Neutrino_E-10_gun/RunIIISummer24PrePremix-Premixlib2024_140X_mcRun3_2024_realistic_v26-v1/PREMIX
+dasgoclient -query="file dataset=$D site=T1_US_FNAL_Disk" > premix_FNAL_files.txt && test -s premix_FNAL_files.txt \
+  && shuf --random-source=<(yes 20261210) -n 10000 premix_FNAL_files.txt | sort > data/pileups/chain_RunIII2024Summer24.txt
+wc -l data/pileups/chain_RunIII2024Summer24.txt   # expect 10000
+```
+
+The same seed gives the same 10,000 files only if the DAS list is unchanged.
+
 If you do not want to do this, keep in mind that you should always give `--das_premix` when executing `runFactory.py`, otherwise it will be empty with MinBias. But as said above, this will take longer time for the jobs to finish so it's better to collect the list earlier and avoid using `--das_premix`.
 
 # Credits
