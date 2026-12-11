@@ -10,14 +10,18 @@ import warnings
 from scripts.logger import Logger
 from scripts.argparser import ArgParser
 
+import re
+import importlib.util
 
 class SubmitFactory:
     def __init__(self):
         self.WARNINGS = 0
         self.TIMESTAMP = datetime.now().strftime("%Y%m%d_%H%M%S")
 
-        self.FACTORY = os.getenv("FACTORY")
-        self.MY_NAME = os.getenv("USER")
+        # This sets the factory path to the directory where runFactory.py is located
+        self.FACTORY = os.path.dirname(os.path.abspath(__file__))
+        # configs/user_<name>.json; set SAMPLEFACTORY_USER if <name> is not your login
+        self.MY_NAME = os.environ.get("SAMPLEFACTORY_USER") or os.environ.get("USER")
 
         self.BASE_OS = []
 
@@ -37,6 +41,45 @@ class SubmitFactory:
         if not out:
             Logger.ERROR(json_file + " is empty")
         return out
+
+    def __parse_year(self):
+        name = self.CHAIN_NAME
+
+        if "UL18" in name:
+            return "2018"
+        elif "UL17" in name:
+            return "2017"
+        elif "UL16" in name and "APV" in name:
+            return "2016APV"
+        elif "UL16" in name and "APV" not in name:
+            return "2016"
+        elif "22" in name and "EE" in name:
+            return "2022EE"
+        elif "2024" in name:
+            return "2024"
+
+    def __parse_mass(self):
+        m = re.search(r"Mchi-[^_]+_dMchi-[^_]+", self.GRIDPACK)
+        if not m:
+            raise RuntimeError(f"Could not parse mass from gridpack: {gridpack}")
+        return m.group(0)
+
+    def __parse_ctau(self):
+        base = os.path.basename(self.ARGS["fragment"])
+        m = re.search(r"ctau-[^_.]+", base)
+        if not m:
+            raise RuntimeError(f"Could not parse ctau from fragment name: {base}")
+        return m.group(0)
+
+    def __extract_gridpack_info(self, fragment_path):
+        spec = importlib.util.spec_from_file_location("fragment", fragment_path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+
+        prefix = getattr(module, "gridpackPath_prefix", "")
+        name = getattr(module, "gridpackPath", None)
+
+        return prefix, name
 
     def __validate_ARGS(self):
         if not os.path.exists(self.ARGS["chain"]):
@@ -61,10 +104,20 @@ class SubmitFactory:
 
     def __prepare_JOBS(self):
         chain_json = self.__read_JSON(self.ARGS["chain"])
+        
+        self.GRIDPACK = self.ARGS.get("gridpack")
+        self.GRIDPACK_PREFIX = self.ARGS.get("gridpack_prefix", "")
+
+        self.NEVENTS = self.ARGS.get("nevents")
+
+        if not self.GRIDPACK:
+            Logger.ERROR("gridpack argument is required")
+
         steps = chain_json["STEPS"]
         workflows = chain_json["WORKFLOWS"]
         keeps = chain_json["KEEPS"]
         self.keeps = keeps
+        self.workflows = workflows
         self.files = chain_json.get("FILES",[])
 
         user_json = self.__read_JSON(f"configs/user_{self.MY_NAME}.json")
@@ -87,7 +140,15 @@ class SubmitFactory:
                 self.FRAGMENT_NAME = "job" 
 
         self.CHAIN_NAME = os.path.basename(self.ARGS["chain"]).split(".")[0]
-        self.JOBDIR = f"{self.FRAGMENT_NAME}/{self.CHAIN_NAME}/{self.TIMESTAMP}"
+
+        self.MASS = self.__parse_mass()
+        self.CTAU = self.__parse_ctau()
+        self.YEAR = self.__parse_year()
+
+        self.LABEL = f"{self.YEAR}_{self.MASS}_{self.CTAU}"
+
+        #self.JOBDIR = f"{self.FRAGMENT_NAME}/{self.CHAIN_NAME}/{self.TIMESTAMP}"
+        self.JOBDIR = f"{self.FRAGMENT_NAME}/{self.LABEL}/{self.TIMESTAMP}"
         self.SUBMITDIR = f"{os.environ['PWD']}/jobs/{self.JOBDIR}"
 
         os.system(f"mkdir -p {self.SUBMITDIR}")
@@ -107,7 +168,9 @@ class SubmitFactory:
                 raise TypeError("envs in user json must be a dict")
             for k,v in user_json["envs"].items():
                 run_writes.append(f"export {k}='{v}'")    
-            
+        run_writes.append(f"export GRIDPACK='{self.GRIDPACK}'")
+        run_writes.append(f"export NEVENTS='{self.NEVENTS}'")
+ 
         run_writes.append("echo 'JOBINDEX ===>' ${PROCID}\n")
         run_writes.append(f"source /cvmfs/cms.cern.ch/cmsset_default.sh\n")
         # steps that requires fragments as inputs (root requests)
@@ -172,6 +235,11 @@ class SubmitFactory:
                     cmsdriver_writes.append(f"{wf}")
                     cmsdriver_writes.append(f"-n -1")
                     cmsdriver_writes.append(f"--filein file:{previous_wf}.root")
+                    if self.ARGS["nthreads"]:
+                        cmsdriver_writes.append(f"--nThreads " + self.ARGS["nthreads"])
+                    if "pileup_input" in OPTIONS:
+                        assert "customise_commands" not in OPTIONS, "pileup step already has customise_commands"
+                        cmsdriver_writes.append('--customise_commands "from IOMC.RandomEngine.RandomServiceHelper import RandomNumberServiceHelper; randSvc = RandomNumberServiceHelper(process.RandomNumberGeneratorService); randSvc.populate()"')
                 cmsdriver_writes.append(f"--fileout file:{wf}.root")
                 cmsdriver_writes.append(f"--python_filename {wf}.py")
                 cmsdriver_writes.append(f"--no_exec")
@@ -204,18 +272,18 @@ class SubmitFactory:
                     cmsdriver_cmd += f" {cmsdriver_write}"
 
                 run_writes.append(cmsdriver_cmd)
-                run_writes.append(f"time cmsRun {wf}.py")
+                run_writes.append(f"time cmsRun {wf}.py; RC=$?")
                 if "pileup_input" in OPTIONS.keys():
                     run_writes.append(f"for ATTEMPT in {{1..10}}; do")
-                    run_writes.append(f"    if [ -f \"{wf}.root\" ]; then")
+                    run_writes.append(f"    if [ $RC -eq 0 ] && [ -f \"{wf}.root\" ]; then")
                     run_writes.append(f"        if ! edmFileUtil -f \"{wf}.root\" &>/dev/null; then")
                     run_writes.append(f"            echo SAMPLEFACTORY::{wf}.root is corrupted")
                     run_writes.append(f"        else")
-                    run_writes.append(f"            NEVENTS=$(edmFileUtil -f \"{wf}.root\" | grep -oP '\\(\\d+ runs, \\d+ lumis, \\K\\d+(?= events)')")
-                    run_writes.append(f"            if [[ -z \"$NEVENTS\" ]]; then")
+                    run_writes.append(f"            NEV_FILE=$(edmFileUtil -f \"{wf}.root\" | grep -oP '\\(\\d+ runs, \\d+ lumis, \\K\\d+(?= events)')")
+                    run_writes.append(f"            if [[ -z \"$NEV_FILE\" ]]; then")
                     run_writes.append(f"                echo SAMPLEFACTORY::Could not parse number of events in {wf}.root")
-                    run_writes.append(f"            elif (( NEVENTS == 0 )); then")
-                    run_writes.append(f"                echo SAMPLEFACTORY::{wf}.root has 0 events, likely corrupted")
+                    run_writes.append(f"            elif (( NEV_FILE == 0 )) || (( NEV_FILE != NEV_PREV )); then")
+                    run_writes.append(f"                echo SAMPLEFACTORY::{wf}.root has $NEV_FILE events, expected $NEV_PREV")
                     run_writes.append(f"            else")
                     run_writes.append(f"                echo SAMPLEFACTORY::Finished processing {wf}.root with trials $ATTEMPT")
                     run_writes.append(f"                break")
@@ -223,7 +291,7 @@ class SubmitFactory:
                     run_writes.append(f"        fi")
                     run_writes.append(f"    fi")
                     run_writes.append(f"    echo SAMPLEFACTORY::Could not find valid {wf}.root, resubmitting with trials $ATTEMPT")
-                    run_writes.append(f"    time cmsRun {wf}.py")
+                    run_writes.append(f"    rm -f {wf}.root; time cmsRun {wf}.py; RC=$?")
                     run_writes.append(f"done")
 
             run_writes.extend(CUSTOMIZES.get("post-cmsRun", [])) 
@@ -232,6 +300,7 @@ class SubmitFactory:
             if not CUSTOMIZES.get("keep", True) and (wf_idx+1) != len(workflows):
                 run_writes.append(f"rm -rf {CMSSW_VERSION}")
 
+            run_writes.append(f'\nif [ $RC -ne 0 ]; then\n    echo "Error: step {wf} exited with code $RC."\n    exit 1\nfi')
             #Check if output file exists
             run_writes.append(
                 (
@@ -246,12 +315,13 @@ class SubmitFactory:
             run_writes.append(
                 (
                 f'ENTRIES=$(root -l -b -q -e \'TFile* f = TFile::Open("{wf}.root"); TTree* t = (TTree*)f->Get("Events"); if(t) printf(\"%lld\", t->GetEntries()); f->Close();\' | tail -n 1)\n'
-                 'if [[ ! "$ENTRIES" =~ ^[0-9]+$ ]] || [ "$ENTRIES" -eq 0 ]; then\n'
+                 'if [[ ! "$ENTRIES" =~ ^[0-9]+$ ]] || [ "$ENTRIES" -eq 0 ] || { [ -n "$NEV_PREV" ] && [ "$ENTRIES" -ne "$NEV_PREV" ]; }; then\n'
                 f'    echo "Error: {wf}.root is an invalid or empty ROOT file (Entries: $ENTRIES)."\n'
                  '    exit 1\n'
                  'fi\n'
                 )
             )   
+            run_writes.append("NEV_PREV=$ENTRIES")
             run_writes.append(f"####################################\n")
 
         run_writes.append(f"####################################")
@@ -272,6 +342,22 @@ class SubmitFactory:
 
         if self.ARGS["fragment"]:
             os.system(f"cp " + self.ARGS["fragment"] + f" {self.SUBMITDIR}/fragment.py")
+
+            # Gridpack handling
+            full_path = self.GRIDPACK_PREFIX + self.GRIDPACK if self.GRIDPACK_PREFIX else self.GRIDPACK
+            local_path = f"{self.SUBMITDIR}/{self.GRIDPACK}"
+
+            print(f"[SubmitFactory] Staging gridpack:")
+            print(f"  remote: {full_path}")
+            print(f"  local : {local_path}")
+
+            if not os.path.exists(local_path):
+                os.system(f"xrdcp {full_path} {local_path}")
+
+            if not os.path.exists(local_path):
+                Logger.ERROR(f"Failed to stage gridpack: {full_path}")
+
+            self.files.append(self.GRIDPACK)
 
     def __submit_JOBS(self):
         launching_os = self.BASE_OS[0].split("_")[0]
@@ -314,7 +400,10 @@ class SubmitFactory:
             """
 
             os.system(f"cp {self.FACTORY}/data/condor/" + self.ARGS["host"] + f"/condor.jds {self.SUBMITDIR}/")
-            os.system(f"sed -i 's|@@JobBatchName@@|{self.FRAGMENT_NAME}__{self.CHAIN_NAME}|g' {self.SUBMITDIR}/condor.jds")
+            #os.system(f"sed -i 's|@@JobBatchName@@|{self.FRAGMENT_NAME}__{self.CHAIN_NAME}|g' {self.SUBMITDIR}/condor.jds")
+
+            request_name = f"iDMe_{self.LABEL}"
+            os.system(f"sed -i 's|@@JobBatchName@@|{request_name}|g' {self.SUBMITDIR}/crab.py")            
             os.system(f"sed -i 's|@@RequestMemory@@|" + self.ARGS["memory"] + f"|g' {self.SUBMITDIR}/condor.jds")
             # TODO generalize needed inputs for other use cases
             files = ",".join(files)
@@ -368,7 +457,14 @@ class SubmitFactory:
             os.system(f"sed -i 's|@@SUBMITDIR@@|{self.SUBMITDIR}|g' {self.SUBMITDIR}/crab.py")
             os.system(f"sed -i 's|@@njobs@@|" + self.ARGS["njobs"] + f"|g' {self.SUBMITDIR}/crab.py")
             os.system(f"sed -i 's|@@nevents@@|" + self.ARGS["nevents"] + f"|g' {self.SUBMITDIR}/crab.py")
-            os.system(f"sed -i 's|@@OUTDIR@@|{self.CRAB_PATH}/SampleFactory|g' {self.SUBMITDIR}/crab.py")
+            #os.system(f"sed -i 's|@@OUTDIR@@|{self.CRAB_PATH}/SampleFactory|g' {self.SUBMITDIR}/crab.py")
+            outdir = f"{self.CRAB_PATH}/{self.YEAR}/MINIAOD/{self.MASS}/{self.CTAU}"
+            os.system(f"sed -i 's|@@OUTDIR@@|{outdir}|g' {self.SUBMITDIR}/crab.py")
+
+            request_name = f"iDMe_{self.LABEL}"
+            os.system(f"sed -i 's|@@LABEL@@|{self.LABEL}|g' {self.SUBMITDIR}/crab.py")
+            os.system(f"sed -i 's|@@TIMESTAMP@@|{self.TIMESTAMP}|g' {self.SUBMITDIR}/crab.py")
+ 
             os.system(f"sed -i 's|@@SITE@@|{self.CRAB_SITE}|g' {self.SUBMITDIR}/crab.py")
             if self.ARGS["blacklist"]:
                 os.system(f"sed -i 's|@@BLACKLIST@@|" + self.ARGS["blacklist"].replace(',','","') + f"|g' {self.SUBMITDIR}/crab.py")
@@ -396,9 +492,34 @@ class SubmitFactory:
 
             #crab_submit
             os.system(f"cp {self.FACTORY}/data/crab/crab_submit.sh {self.SUBMITDIR}/")
+            submit_arch, submit_cmssw = None, None
+            for wf_cfg in self.workflows.values():
+                submit_arch = wf_cfg.get("SCRAM_ARCH") or submit_arch
+                submit_cmssw = wf_cfg.get("CMSSW_VERSION") or submit_cmssw
+            # older outputs are readable by the default CMSSW_13_2_10 (el8), which also avoids
+            # setting up slc7 releases on el8 submit nodes; newer outputs need their own release
+            def _rel(v):
+                m = re.match(r"CMSSW_(\d+)_(\d+)", v or "")
+                return (int(m.group(1)), int(m.group(2))) if m else (0, 0)
+            if _rel(submit_cmssw) <= (13, 2):
+                submit_arch, submit_cmssw = "el8_amd64_gcc11", "CMSSW_13_2_10"
+            os.system(f"sed -i 's|@@SCRAM_ARCH@@|{submit_arch}|g; s|@@CMSSW_VERSION@@|{submit_cmssw}|g' {self.SUBMITDIR}/crab_submit.sh")
             if self.ARGS["test"]:
                 Logger.INFO(f"Testing the submission script in {self.SUBMITDIR} (dryrun)")
                 os.system(f"sed -i 's|crab submit -c crab.py|crab submit -c crab.py --dryrun|g' {self.SUBMITDIR}/crab_submit.sh")
+
+            print("\n================ Double-check this ================")
+            print(f"CHAIN      : {self.CHAIN_NAME}")
+            print(f"GRIDPACK   : {self.GRIDPACK}")
+            print(f"PREFIX     : {self.GRIDPACK_PREFIX}")
+            print(f"MASS       : {self.MASS}")
+            print(f"CTAU       : {self.CTAU}")
+            print(f"YEAR       : {self.YEAR}")
+            print(f"OUTDIR     : {outdir}")
+            print("=============================================\n")
+
+            if not self.ARGS["skip_confirm"]:
+                input("Press Enter to submit!")
 
             print("\n------------------- SUBMIT SETTINGS -------------------\n")
             os.system(f"cat {self.SUBMITDIR}/crab.py")
@@ -411,7 +532,9 @@ class SubmitFactory:
                 if confirmation.lower()!="y":
                     os.system(f"rm -rf {self.SUBMITDIR}")
                     return
-            os.system(f"cd {self.SUBMITDIR}; ./crab_submit.sh")
+            if os.system(f"cd {self.SUBMITDIR}; ./crab_submit.sh") != 0:
+                Logger.ERROR(f"CRAB submission failed in {self.SUBMITDIR}")
+                sys.exit(1)
                 
 if __name__ == "__main__":
     SubmitFactory()
