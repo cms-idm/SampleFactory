@@ -21,7 +21,7 @@ class SubmitFactory:
         # This sets the factory path to the directory where runFactory.py is located
         self.FACTORY = os.path.dirname(os.path.abspath(__file__))
         # configs/user_<name>.json; set SAMPLEFACTORY_USER if <name> is not your login
-        self.MY_NAME = os.environ.get("SAMPLEFACTORY_USER", os.environ.get("USER"))
+        self.MY_NAME = os.environ.get("SAMPLEFACTORY_USER") or os.environ.get("USER")
 
         self.BASE_OS = []
 
@@ -492,8 +492,18 @@ class SubmitFactory:
 
             #crab_submit
             os.system(f"cp {self.FACTORY}/data/crab/crab_submit.sh {self.SUBMITDIR}/")
-            submit_wf = self.workflows[self.keeps[-1]]
-            os.system(f"sed -i 's|@@SCRAM_ARCH@@|{submit_wf['SCRAM_ARCH']}|g; s|@@CMSSW_VERSION@@|{submit_wf['CMSSW_VERSION']}|g' {self.SUBMITDIR}/crab_submit.sh")
+            submit_arch, submit_cmssw = None, None
+            for wf_cfg in self.workflows.values():
+                submit_arch = wf_cfg.get("SCRAM_ARCH") or submit_arch
+                submit_cmssw = wf_cfg.get("CMSSW_VERSION") or submit_cmssw
+            # older outputs are readable by the default CMSSW_13_2_10 (el8), which also avoids
+            # setting up slc7 releases on el8 submit nodes; newer outputs need their own release
+            def _rel(v):
+                m = re.match(r"CMSSW_(\d+)_(\d+)", v or "")
+                return (int(m.group(1)), int(m.group(2))) if m else (0, 0)
+            if _rel(submit_cmssw) <= (13, 2):
+                submit_arch, submit_cmssw = "el8_amd64_gcc11", "CMSSW_13_2_10"
+            os.system(f"sed -i 's|@@SCRAM_ARCH@@|{submit_arch}|g; s|@@CMSSW_VERSION@@|{submit_cmssw}|g' {self.SUBMITDIR}/crab_submit.sh")
             if self.ARGS["test"]:
                 Logger.INFO(f"Testing the submission script in {self.SUBMITDIR} (dryrun)")
                 os.system(f"sed -i 's|crab submit -c crab.py|crab submit -c crab.py --dryrun|g' {self.SUBMITDIR}/crab_submit.sh")
@@ -522,7 +532,9 @@ class SubmitFactory:
                 if confirmation.lower()!="y":
                     os.system(f"rm -rf {self.SUBMITDIR}")
                     return
-            os.system(f"cd {self.SUBMITDIR}; ./crab_submit.sh")
+            if os.system(f"cd {self.SUBMITDIR}; ./crab_submit.sh") != 0:
+                Logger.ERROR(f"CRAB submission failed in {self.SUBMITDIR}")
+                sys.exit(1)
                 
 if __name__ == "__main__":
     SubmitFactory()
