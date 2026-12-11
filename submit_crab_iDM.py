@@ -14,6 +14,7 @@ parser.add_argument("--max-points", type=int, default=-1, help="Maximum number o
 parser.add_argument("--nevents", type=int, default=None, help="Override nevents_per_job")
 parser.add_argument("--njobs", type=int, default=None, help="Override njobs")
 parser.add_argument("--yes", action="store_true", help="Do not ask before each point (use with --skip-confirm for unattended submission)")
+parser.add_argument("--das-premix", action="store_true", help="Pass --das_premix to runFactory.py (no pileup list needed; slower jobs)")
 parser.add_argument("--no-crab", action="store_true", help="Do not pass --crab; useful for local/condor factory test")
 
 args = parser.parse_args()
@@ -76,6 +77,9 @@ for idx, p in enumerate(config["points"]):
     if args.skip_confirm:
         cmd.append("--skip-confirm")
 
+    if args.das_premix:
+        cmd.append("--das_premix")
+
     print(" ".join(cmd))
 
     confirm = "y" if args.yes else input("Submit/run this point? (y/n/q): ")
@@ -84,6 +88,7 @@ for idx, p in enumerate(config["points"]):
     if confirm.lower() != "y":
         continue
 
+    # a failure stops the loop (runFactory.py exits non-zero on errors and on a failed crab submit)
     subprocess.run(cmd, check=True)
     submitted += 1
 

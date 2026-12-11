@@ -58,18 +58,14 @@ class SubmitFactory:
         elif "2024" in name:
             return "2024"
 
+    # iDM naming (optional): mass from the gridpack name, ctau from the fragment name; None if absent
     def __parse_mass(self):
-        m = re.search(r"Mchi-[^_]+_dMchi-[^_]+", self.GRIDPACK)
-        if not m:
-            raise RuntimeError(f"Could not parse mass from gridpack: {gridpack}")
-        return m.group(0)
+        m = re.search(r"Mchi-[^_]+_dMchi-[^_]+", self.GRIDPACK or "")
+        return m.group(0) if m else None
 
     def __parse_ctau(self):
-        base = os.path.basename(self.ARGS["fragment"])
-        m = re.search(r"ctau-[^_.]+", base)
-        if not m:
-            raise RuntimeError(f"Could not parse ctau from fragment name: {base}")
-        return m.group(0)
+        m = re.search(r"ctau-[^_.]+", os.path.basename(self.ARGS["fragment"] or ""))
+        return m.group(0) if m else None
 
     def __extract_gridpack_info(self, fragment_path):
         spec = importlib.util.spec_from_file_location("fragment", fragment_path)
@@ -110,9 +106,6 @@ class SubmitFactory:
 
         self.NEVENTS = self.ARGS.get("nevents")
 
-        if not self.GRIDPACK:
-            Logger.ERROR("gridpack argument is required")
-
         steps = chain_json["STEPS"]
         workflows = chain_json["WORKFLOWS"]
         keeps = chain_json["KEEPS"]
@@ -145,10 +138,14 @@ class SubmitFactory:
         self.CTAU = self.__parse_ctau()
         self.YEAR = self.__parse_year()
 
-        self.LABEL = f"{self.YEAR}_{self.MASS}_{self.CTAU}"
-
-        #self.JOBDIR = f"{self.FRAGMENT_NAME}/{self.CHAIN_NAME}/{self.TIMESTAMP}"
-        self.JOBDIR = f"{self.FRAGMENT_NAME}/{self.LABEL}/{self.TIMESTAMP}"
+        # iDM layout only when year, mass and ctau are all known; otherwise the generic layout
+        self.IDM_NAMING = all([self.YEAR, self.MASS, self.CTAU])
+        if self.IDM_NAMING:
+            self.LABEL = f"{self.YEAR}_{self.MASS}_{self.CTAU}"
+            self.JOBDIR = f"{self.FRAGMENT_NAME}/{self.LABEL}/{self.TIMESTAMP}"
+        else:
+            self.LABEL = self.CHAIN_NAME
+            self.JOBDIR = f"{self.FRAGMENT_NAME}/{self.CHAIN_NAME}/{self.TIMESTAMP}"
         self.SUBMITDIR = f"{os.environ['PWD']}/jobs/{self.JOBDIR}"
 
         os.system(f"mkdir -p {self.SUBMITDIR}")
@@ -168,7 +165,8 @@ class SubmitFactory:
                 raise TypeError("envs in user json must be a dict")
             for k,v in user_json["envs"].items():
                 run_writes.append(f"export {k}='{v}'")    
-        run_writes.append(f"export GRIDPACK='{self.GRIDPACK}'")
+        if self.GRIDPACK:
+            run_writes.append(f"export GRIDPACK='{self.GRIDPACK}'")
         run_writes.append(f"export NEVENTS='{self.NEVENTS}'")
  
         run_writes.append("echo 'JOBINDEX ===>' ${PROCID}\n")
@@ -343,7 +341,8 @@ class SubmitFactory:
         if self.ARGS["fragment"]:
             os.system(f"cp " + self.ARGS["fragment"] + f" {self.SUBMITDIR}/fragment.py")
 
-            # Gridpack handling
+        # Gridpack handling (only with --gridpack)
+        if self.ARGS["fragment"] and self.GRIDPACK:
             full_path = self.GRIDPACK_PREFIX + self.GRIDPACK if self.GRIDPACK_PREFIX else self.GRIDPACK
             local_path = f"{self.SUBMITDIR}/{self.GRIDPACK}"
 
@@ -400,10 +399,7 @@ class SubmitFactory:
             """
 
             os.system(f"cp {self.FACTORY}/data/condor/" + self.ARGS["host"] + f"/condor.jds {self.SUBMITDIR}/")
-            #os.system(f"sed -i 's|@@JobBatchName@@|{self.FRAGMENT_NAME}__{self.CHAIN_NAME}|g' {self.SUBMITDIR}/condor.jds")
-
-            request_name = f"iDMe_{self.LABEL}"
-            os.system(f"sed -i 's|@@JobBatchName@@|{request_name}|g' {self.SUBMITDIR}/crab.py")            
+            os.system(f"sed -i 's|@@JobBatchName@@|{self.FRAGMENT_NAME}__{self.CHAIN_NAME}|g' {self.SUBMITDIR}/condor.jds")
             os.system(f"sed -i 's|@@RequestMemory@@|" + self.ARGS["memory"] + f"|g' {self.SUBMITDIR}/condor.jds")
             # TODO generalize needed inputs for other use cases
             files = ",".join(files)
@@ -457,11 +453,11 @@ class SubmitFactory:
             os.system(f"sed -i 's|@@SUBMITDIR@@|{self.SUBMITDIR}|g' {self.SUBMITDIR}/crab.py")
             os.system(f"sed -i 's|@@njobs@@|" + self.ARGS["njobs"] + f"|g' {self.SUBMITDIR}/crab.py")
             os.system(f"sed -i 's|@@nevents@@|" + self.ARGS["nevents"] + f"|g' {self.SUBMITDIR}/crab.py")
-            #os.system(f"sed -i 's|@@OUTDIR@@|{self.CRAB_PATH}/SampleFactory|g' {self.SUBMITDIR}/crab.py")
-            outdir = f"{self.CRAB_PATH}/{self.YEAR}/MINIAOD/{self.MASS}/{self.CTAU}"
+            if self.IDM_NAMING:
+                outdir = f"{self.CRAB_PATH}/{self.YEAR}/MINIAOD/{self.MASS}/{self.CTAU}"
+            else:
+                outdir = f"{self.CRAB_PATH}/SampleFactory"
             os.system(f"sed -i 's|@@OUTDIR@@|{outdir}|g' {self.SUBMITDIR}/crab.py")
-
-            request_name = f"iDMe_{self.LABEL}"
             os.system(f"sed -i 's|@@LABEL@@|{self.LABEL}|g' {self.SUBMITDIR}/crab.py")
             os.system(f"sed -i 's|@@TIMESTAMP@@|{self.TIMESTAMP}|g' {self.SUBMITDIR}/crab.py")
  
@@ -534,7 +530,6 @@ class SubmitFactory:
                     return
             if os.system(f"cd {self.SUBMITDIR}; ./crab_submit.sh") != 0:
                 Logger.ERROR(f"CRAB submission failed in {self.SUBMITDIR}")
-                sys.exit(1)
                 
 if __name__ == "__main__":
     SubmitFactory()
