@@ -169,8 +169,9 @@ premix files on FNAL disk (all 499,432 files were there on 2026-12-10), keeping 
 
 ```
 D=/Neutrino_E-10_gun/RunIIISummer24PrePremix-Premixlib2024_140X_mcRun3_2024_realistic_v26-v1/PREMIX
-dasgoclient -query="file dataset=$D site=T1_US_FNAL_Disk" > premix_FNAL_files.txt
-shuf --random-source=<(yes 20261210) -n 10000 premix_FNAL_files.txt | sort > data/pileups/chain_RunIII2024Summer24.txt
+dasgoclient -query="file dataset=$D site=T1_US_FNAL_Disk" > premix_FNAL_files.txt && test -s premix_FNAL_files.txt \
+  && shuf --random-source=<(yes 20261210) -n 10000 premix_FNAL_files.txt | sort > data/pileups/chain_RunIII2024Summer24.txt
+wc -l data/pileups/chain_RunIII2024Summer24.txt   # expect 10000
 ```
 
 The same seed gives the same 10,000 files only if the DAS list is unchanged.

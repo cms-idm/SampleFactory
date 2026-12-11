@@ -124,6 +124,9 @@ class SubmitFactory:
         if self.ARGS["fragment"]:
             if os.path.exists(self.ARGS["fragment"]):
                 self.FRAGMENT_NAME = os.path.basename(self.ARGS["fragment"]).split(".")[0]
+                # fragments that read the gridpack from $GRIDPACK (e.g. iDM) need --gridpack
+                if 'environ.get("GRIDPACK")' in open(self.ARGS["fragment"]).read() and not self.GRIDPACK:
+                    Logger.ERROR(f"{self.ARGS['fragment']} reads $GRIDPACK: give --gridpack")
             else: 
                 Logger.ERROR("Fragment not found")
         else:
@@ -253,12 +256,13 @@ class SubmitFactory:
                         cmsdriver_writes.append(f"--pileup_input {OPTIONS['pileup_input']}")
                     else:
                         cmsdriver_writes.append(f"--pileup_input filelist:pileup.txt")
-                        if os.path.exists(f"{self.FACTORY}/data/pileups/{self.CHAIN_NAME}.txt"):
+                        # a list must exist and be non-empty (an empty list would mix no pileup)
+                        if os.path.exists(f"{self.FACTORY}/data/pileups/{self.CHAIN_NAME}.txt") and os.path.getsize(f"{self.FACTORY}/data/pileups/{self.CHAIN_NAME}.txt") > 0:
                             os.system(f"cp {self.FACTORY}/data/pileups/{self.CHAIN_NAME}.txt {self.SUBMITDIR}/pileup.txt")
-                        elif os.path.exists(f"{os.environ['PWD']}/data/pileups/{self.CHAIN_NAME}.txt"):
+                        elif os.path.exists(f"{os.environ['PWD']}/data/pileups/{self.CHAIN_NAME}.txt") and os.path.getsize(f"{os.environ['PWD']}/data/pileups/{self.CHAIN_NAME}.txt") > 0:
                             os.system(f"cp {os.environ['PWD']}/data/pileups/{self.CHAIN_NAME}.txt {self.SUBMITDIR}/pileup.txt")
                         else:
-                            Logger.ERROR(f"could not find {self.FACTORY}/data/pileups/{self.CHAIN_NAME}.txt")
+                            Logger.ERROR(f"could not find a non-empty {self.FACTORY}/data/pileups/{self.CHAIN_NAME}.txt")
 
                     # ignore log for premix step as it prints out all pileup_input
                     cmsdriver_writes.append("&> /dev/null")
@@ -424,7 +428,8 @@ class SubmitFactory:
                     if "Traceback" in rf.read():
                         Logger.ERROR(f"Traceback error found in the log file test.log.{self.TIMESTAMP}")
             else:
-                os.system(f"condor_submit {self.SUBMITDIR}/condor.jds")
+                if os.system(f"condor_submit {self.SUBMITDIR}/condor.jds") != 0:
+                    Logger.ERROR(f"condor_submit failed for {self.SUBMITDIR}/condor.jds")
             os.chdir(self.FACTORY)
 
             print("\n------------------- SUBMIT SETTINGS -------------------\n")
